@@ -1,11 +1,13 @@
 """
 Plex availability checker. Runs on a loop, hits PLEX_URL.
 On transition to down: sends one email alert. Stops alerting until back up.
+Includes simple logging so you can see what Railway observes.
 """
 import os
 import smtplib
 import sys
 import time
+from datetime import datetime
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 
@@ -30,18 +32,28 @@ alerted_for_current_downtime = False
 last_was_up = True
 
 
+def log(msg: str) -> None:
+    """Print a timestamped log line (helps on Railway)."""
+    now = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")
+    print(f"[{now}] {msg}", flush=True)
+
+
 def is_plex_up() -> bool:
     if not PLEX_URL:
+        log("PLEX_URL is not set")
         return False
     try:
         r = requests.get(PLEX_URL, timeout=10)
+        log(f"Checked Plex: status={r.status_code}")
         return r.status_code in (200, 401)  # 401 = Plex is up but wants auth
-    except Exception:
+    except Exception as e:
+        log(f"Error checking Plex: {e}")
         return False
 
 
 def send_alert():
     if not SMTP_HOST or not SMTP_USER or not SMTP_PASSWORD:
+        log("SMTP not fully configured; skipping alert")
         return
     try:
         msg = MIMEMultipart()
@@ -53,8 +65,9 @@ def send_alert():
             smtp.starttls()
             smtp.login(SMTP_USER, SMTP_PASSWORD)
             smtp.sendmail(SMTP_USER, ALERT_EMAIL, msg.as_string())
-    except Exception:
-        pass
+        log(f"Alert email sent to {ALERT_EMAIL}")
+    except Exception as e:
+        log(f"Failed to send alert email: {e}")
 
 
 def send_test_email() -> bool:
@@ -81,17 +94,24 @@ def send_test_email() -> bool:
 def main():
     global alerted_for_current_downtime, last_was_up
     if not PLEX_URL:
-        print("Set PLEX_URL in .env")
+        log("Set PLEX_URL in environment")
         return
+
+    log(f"Starting Plex checker. Interval={CHECK_INTERVAL_MINUTES} minute(s).")
     while True:
         up = is_plex_up()
         if up:
+            if not last_was_up:
+                log("Plex transitioned to UP")
             last_was_up = True
             alerted_for_current_downtime = False
         else:
             if last_was_up:
+                log("Plex transitioned to DOWN; sending alert (once per downtime).")
                 send_alert()
                 alerted_for_current_downtime = True
+            else:
+                log("Plex still DOWN; alert already sent for this downtime.")
             last_was_up = False
         time.sleep(CHECK_INTERVAL_SECONDS)
 
